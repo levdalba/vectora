@@ -1,0 +1,44 @@
+{
+  "generated_at": "2026-03-05T00:00:00Z",
+  "sources": [
+    "https://example.com/leaderboard"
+  ],
+  "models": [
+    {
+      "id": "example-model-1",
+      "name": "Example Model 1",
+      "provider": "openai",
+      "input_cost_per_1m": 1.5,
+      "output_cost_per_1m": 6.0,
+      "context_window": 200000,
+      "release_date": "2026-03"
+    },
+    {
+      "id": "example-model-2",
+      "name": "Example Model 2",
+      "provider": "anthropic",
+      "input_cost_per_1m": 2.0,
+      "output_cost_per_1m": 10.0,
+      "context_window": 200000,
+      "release_date": "2026-02"
+    }
+  ],
+  "scores": [
+    {
+      "model_id": "example-model-1",
+      "benchmark": "humaneval",
+      "score": 84.0,
+      "score_variant": "pass@1",
+      "source": "example",
+      "date_recorded": "2026-03"
+    },
+    {
+      "model_id": "example-model-2",
+      "benchmark": "swebench_verified",
+      "score": 71.2,
+      "score_variant": "resolved%",
+      "source": "example",
+      "date_recorded": "2026-03"
+    }
+  ]
+}

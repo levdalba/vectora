@@ -12,6 +12,7 @@ import (
 	"github.com/vectora/vectora/internal/api"
 	"github.com/vectora/vectora/internal/benchmark"
 	"github.com/vectora/vectora/internal/db"
+	"github.com/vectora/vectora/internal/ingest"
 	"github.com/vectora/vectora/internal/router"
 )
 
@@ -30,6 +31,8 @@ func main() {
 	switch os.Args[1] {
 	case "seed":
 		cmdSeed(dbPath)
+	case "ingest":
+		cmdIngest(dbPath, os.Args[2:])
 	case "models":
 		cmdModels(dbPath)
 	case "scores":
@@ -56,6 +59,7 @@ func printUsage() {
 
 Usage:
   vectora seed                          Seed database with benchmark data
+  vectora ingest [flags]                Ingest snapshot JSON from file or URL
   vectora models                        List all models
   vectora scores <model-id>             Show benchmark scores for a model
   vectora route [flags] <task-type>     Route to best model for task type
@@ -71,6 +75,10 @@ Task types:
 Route flags:
   -priority   quality|cost|balanced (default: quality)
   -json       Output as JSON
+
+Ingest flags:
+  -input     Snapshot JSON path or URL (required)
+  -replace   Replace existing model/benchmark data before ingest
 
 Feedback flags:
   -task         Task category (required)
@@ -118,6 +126,53 @@ func cmdSeed(dbPath string) {
 	}
 	fmt.Println("Computed task performance scores")
 	fmt.Printf("\nDatabase: %s\n", dbPath)
+}
+
+func cmdIngest(dbPath string, args []string) {
+	fs := flag.NewFlagSet("ingest", flag.ExitOnError)
+	input := fs.String("input", "", "Snapshot JSON path or URL")
+	replace := fs.Bool("replace", false, "Replace existing model/benchmark data")
+	fs.Parse(args)
+
+	if *input == "" {
+		fatal("ingest: -input is required")
+	}
+
+	snapshot, err := ingest.LoadSnapshot(*input)
+	if err != nil {
+		fatal("ingest: %v", err)
+	}
+
+	store, err := db.Open(dbPath)
+	if err != nil {
+		fatal("open db: %v", err)
+	}
+	defer store.Close()
+
+	if *replace {
+		if err := store.ResetBenchmarkData(); err != nil {
+			fatal("ingest reset: %v", err)
+		}
+	}
+
+	for _, m := range snapshot.Models {
+		if err := store.UpsertModel(m); err != nil {
+			fatal("ingest model %s: %v", m.ID, err)
+		}
+	}
+	for _, s := range snapshot.Scores {
+		if err := store.UpsertBenchmarkScore(s); err != nil {
+			fatal("ingest score %s/%s: %v", s.ModelID, s.Benchmark, err)
+		}
+	}
+
+	r := router.New(store)
+	if err := r.ComputeAllTaskPerformance(); err != nil {
+		fatal("compute task performance: %v", err)
+	}
+
+	fmt.Printf("Ingested %d models and %d benchmark scores\n", len(snapshot.Models), len(snapshot.Scores))
+	fmt.Printf("Database: %s\n", dbPath)
 }
 
 func cmdModels(dbPath string) {

@@ -130,6 +130,29 @@ func (s *Store) UpsertTaskPerformance(tp benchmark.TaskPerformance) error {
 	return err
 }
 
+// ResetBenchmarkData clears all routing-related data.
+func (s *Store) ResetBenchmarkData() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	statements := []string{
+		`DELETE FROM execution_feedback`,
+		`DELETE FROM task_performance`,
+		`DELETE FROM benchmark_scores`,
+		`DELETE FROM models`,
+	}
+	for _, stmt := range statements {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
 // InsertExecutionFeedback stores one real-world model outcome event.
 func (s *Store) InsertExecutionFeedback(f benchmark.ExecutionFeedback) error {
 	successValue := 0

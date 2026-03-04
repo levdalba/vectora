@@ -8,6 +8,7 @@ It stores public benchmark data, derives task-specific performance scores, and r
 
 - Seed model metadata (provider, pricing, context window)
 - Seed coding benchmark scores
+- Ingest benchmark snapshots from JSON file/URL
 - Compute derived task performance by category
 - Store runtime execution feedback events
 - Blend benchmark priors with runtime feedback in routing
@@ -45,7 +46,14 @@ If needed, override with `VECTORA_DB`.
 VECTORA_DB=./data/vectora.db ./vectora seed
 ```
 
-### 3) CLI usage
+### 3) Ingest external snapshot data
+
+```bash
+VECTORA_DB=./data/vectora.db ./vectora ingest -input ./data/snapshot.example.json
+VECTORA_DB=./data/vectora.db ./vectora ingest -input https://your-domain.com/vectora-snapshot.json -replace
+```
+
+### 4) CLI usage
 
 ```bash
 ./vectora models
@@ -54,6 +62,7 @@ VECTORA_DB=./data/vectora.db ./vectora seed
 ./vectora route algorithmic -priority quality
 ./vectora route algorithmic -priority cost
 ./vectora route -json debugging
+./vectora ingest -input ./data/snapshot.example.json
 ./vectora feedback -task debugging -model qwen-3.5 -quality 90 -success=true -latency-ms 2300 -input-tokens 1200 -output-tokens 300 -cost-usd 0.031
 ./vectora stats debugging
 ```
@@ -119,4 +128,5 @@ go test ./...
 ## Notes
 
 - Current seed data is static and sourced from public benchmark/pricing snapshots.
+- `ingest` accepts the schema shown in [`data/snapshot.example.json`](/Users/levan/Documents/GitHub/vectora/data/snapshot.example.json).
 - Routing quality improves as benchmark coverage and real execution feedback increase.
