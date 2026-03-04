@@ -42,6 +42,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/v1/models/", s.handleModelScores)
 	s.mux.HandleFunc("/v1/compare/", s.handleCompare)
 	s.mux.HandleFunc("/v1/route", s.handleRoute)
+	s.mux.HandleFunc("/v1/feedback", s.handleFeedback)
+	s.mux.HandleFunc("/v1/feedback/stats", s.handleFeedbackStats)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -247,49 +249,37 @@ func (s *Server) handleRouteFromBody(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) route(taskCategory benchmark.TaskCategory, priority router.Priority) (*routeResponse, error) {
-	perfs, err := s.store.GetTaskPerformance(taskCategory)
-	if err != nil {
-		return nil, fmt.Errorf("get task performance: %w", err)
-	}
-	if len(perfs) == 0 {
-		return nil, errors.New("no performance data for task category")
-	}
-
-	perfByModel := make(map[string]benchmark.TaskPerformance, len(perfs))
-	for _, perf := range perfs {
-		perfByModel[perf.ModelID] = perf
-	}
-
 	decision, err := s.router.Route(taskCategory, priority)
 	if err != nil {
 		return nil, fmt.Errorf("route task: %w", err)
 	}
 
-	buildCandidate := func(modelID string) (routeCandidate, error) {
+	buildCandidate := func(modelID string, score, costScore, confidence float64) (routeCandidate, error) {
 		model, err := s.store.GetModelByID(modelID)
 		if err != nil {
 			return routeCandidate{}, fmt.Errorf("get model %s: %w", modelID, err)
 		}
-		perf, ok := perfByModel[modelID]
-		if !ok {
-			return routeCandidate{}, fmt.Errorf("missing performance for model %s", modelID)
-		}
 		return routeCandidate{
 			Model:      *model,
-			Score:      perf.Score,
-			Confidence: perf.Confidence,
-			CostScore:  perf.CostScore,
+			Score:      score,
+			Confidence: confidence,
+			CostScore:  costScore,
 		}, nil
 	}
 
-	recommended, err := buildCandidate(decision.RecommendedModel)
+	recommended, err := buildCandidate(
+		decision.RecommendedModel,
+		decision.RecommendedScore,
+		decision.RecommendedCostScore,
+		decision.RecommendedConfidence,
+	)
 	if err != nil {
 		return nil, err
 	}
 
 	alts := make([]routeCandidate, 0, len(decision.Alternatives))
 	for _, alt := range decision.Alternatives {
-		candidate, err := buildCandidate(alt.ModelID)
+		candidate, err := buildCandidate(alt.ModelID, alt.Score, alt.CostScore, alt.Confidence)
 		if err != nil {
 			return nil, err
 		}
@@ -303,6 +293,106 @@ func (s *Server) route(taskCategory benchmark.TaskCategory, priority router.Prio
 		Alternatives: alts,
 		Reasoning:    decision.Reasoning,
 	}, nil
+}
+
+type feedbackRequest struct {
+	TaskCategory string  `json:"task_category"`
+	ModelID      string  `json:"model_id"`
+	QualityScore float64 `json:"quality_score"`
+	Success      bool    `json:"success"`
+	LatencyMS    int     `json:"latency_ms"`
+	InputTokens  int     `json:"input_tokens"`
+	OutputTokens int     `json:"output_tokens"`
+	TotalCostUSD float64 `json:"total_cost_usd"`
+}
+
+func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	defer r.Body.Close()
+
+	var req feedbackRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	taskCategory, err := parseTaskCategory(req.TaskCategory)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateFeedback(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if _, err := s.store.GetModelByID(req.ModelID); err != nil {
+		writeError(w, http.StatusBadRequest, "unknown model_id")
+		return
+	}
+
+	if err := s.store.InsertExecutionFeedback(benchmark.ExecutionFeedback{
+		TaskCategory: taskCategory,
+		ModelID:      req.ModelID,
+		QualityScore: req.QualityScore,
+		Success:      req.Success,
+		LatencyMS:    req.LatencyMS,
+		InputTokens:  req.InputTokens,
+		OutputTokens: req.OutputTokens,
+		TotalCostUSD: req.TotalCostUSD,
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("insert feedback: %v", err))
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"status": "stored",
+	})
+}
+
+func (s *Server) handleFeedbackStats(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	taskRaw := r.URL.Query().Get("task_category")
+	taskCategory, err := parseTaskCategory(taskRaw)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	stats, err := s.store.GetRuntimeStats(taskCategory)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("get feedback stats: %v", err))
+		return
+	}
+
+	type statsRow struct {
+		Model benchmark.Model             `json:"model"`
+		Stats benchmark.RuntimeModelStats `json:"stats"`
+	}
+	rows := make([]statsRow, 0, len(stats))
+	for _, st := range stats {
+		model, err := s.store.GetModelByID(st.ModelID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("get model %s: %v", st.ModelID, err))
+			return
+		}
+		rows = append(rows, statsRow{
+			Model: *model,
+			Stats: st,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"task_category": taskCategory,
+		"results":       rows,
+	})
 }
 
 func parseRouteInputs(taskRaw, priorityRaw string) (benchmark.TaskCategory, router.Priority, error) {
@@ -337,6 +427,25 @@ func parsePriority(raw string) (router.Priority, error) {
 	default:
 		return "", fmt.Errorf("invalid priority %q", raw)
 	}
+}
+
+func validateFeedback(req feedbackRequest) error {
+	if req.ModelID == "" {
+		return errors.New("model_id is required")
+	}
+	if req.QualityScore < 0 || req.QualityScore > 100 {
+		return errors.New("quality_score must be between 0 and 100")
+	}
+	if req.LatencyMS < 0 {
+		return errors.New("latency_ms must be >= 0")
+	}
+	if req.InputTokens < 0 || req.OutputTokens < 0 {
+		return errors.New("token counts must be >= 0")
+	}
+	if req.TotalCostUSD < 0 {
+		return errors.New("total_cost_usd must be >= 0")
+	}
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

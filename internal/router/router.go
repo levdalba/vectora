@@ -141,20 +141,46 @@ func (r *Router) Route(category benchmark.TaskCategory, priority Priority) (*ben
 		final float64
 	}
 
+	runtimeStats, err := r.store.GetRuntimeStats(category)
+	if err != nil {
+		return nil, fmt.Errorf("get runtime stats: %w", err)
+	}
+	statsByModel := make(map[string]benchmark.RuntimeModelStats, len(runtimeStats))
+	totalRuntimeSamples := 0
+	for _, st := range runtimeStats {
+		statsByModel[st.ModelID] = st
+		totalRuntimeSamples += st.SampleCount
+	}
+
 	var ranked []scored
 	for _, p := range perfs {
+		adjusted := p
+		if st, ok := statsByModel[p.ModelID]; ok {
+			// Blend static benchmark priors with production outcomes.
+			runtimeWeight := math.Min(0.6, float64(st.SampleCount)/10.0) // 10+ samples = max runtime influence
+			runtimeScore := st.AvgQuality*0.75 + (st.SuccessRate * 100 * 0.25)
+			adjusted.Score = p.Score*(1.0-runtimeWeight) + runtimeScore*runtimeWeight
+			adjusted.Confidence = math.Min(1.0, p.Confidence+runtimeWeight*0.5)
+
+			if st.AvgCostUSD > 0 {
+				runtimeCostWeight := math.Min(0.5, float64(st.SampleCount)/20.0)
+				runtimeCostScore := adjusted.Score / st.AvgCostUSD
+				adjusted.CostScore = p.CostScore*(1.0-runtimeCostWeight) + runtimeCostScore*runtimeCostWeight
+			}
+		}
+
 		var finalScore float64
 		switch priority {
 		case PriorityQuality:
-			finalScore = p.Score
+			finalScore = adjusted.Score
 		case PriorityCost:
-			finalScore = p.CostScore
+			finalScore = adjusted.CostScore
 		case PriorityBalanced:
-			finalScore = p.Score*0.6 + p.CostScore*0.4
+			finalScore = adjusted.Score*0.6 + adjusted.CostScore*0.4
 		default:
-			finalScore = p.Score
+			finalScore = adjusted.Score
 		}
-		ranked = append(ranked, scored{perf: p, final: finalScore})
+		ranked = append(ranked, scored{perf: adjusted, final: finalScore})
 	}
 
 	sort.Slice(ranked, func(i, j int) bool {
@@ -166,20 +192,27 @@ func (r *Router) Route(category benchmark.TaskCategory, priority Priority) (*ben
 
 	reasoning := fmt.Sprintf("Selected %s for %s tasks (priority: %s). Score: %.1f, Confidence: %.0f%%, Cost efficiency: %.1f",
 		model.Name, category, priority, best.perf.Score, best.perf.Confidence*100, best.perf.CostScore)
+	if totalRuntimeSamples > 0 {
+		reasoning += fmt.Sprintf(" Runtime feedback blended from %d sample(s).", totalRuntimeSamples)
+	}
 
 	var alts []benchmark.ModelRanking
 	for i := 1; i < len(ranked) && i <= 4; i++ {
 		alts = append(alts, benchmark.ModelRanking{
-			ModelID:   ranked[i].perf.ModelID,
-			Score:     ranked[i].perf.Score,
-			CostScore: ranked[i].perf.CostScore,
+			ModelID:    ranked[i].perf.ModelID,
+			Score:      ranked[i].perf.Score,
+			CostScore:  ranked[i].perf.CostScore,
+			Confidence: ranked[i].perf.Confidence,
 		})
 	}
 
 	return &benchmark.RoutingDecision{
-		RecommendedModel: best.perf.ModelID,
-		Alternatives:     alts,
-		TaskCategory:     category,
-		Reasoning:        reasoning,
+		RecommendedModel:      best.perf.ModelID,
+		RecommendedScore:      best.perf.Score,
+		RecommendedCostScore:  best.perf.CostScore,
+		RecommendedConfidence: best.perf.Confidence,
+		Alternatives:          alts,
+		TaskCategory:          category,
+		Reasoning:             reasoning,
 	}, nil
 }

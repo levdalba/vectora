@@ -208,3 +208,76 @@ func TestRouteRejectsInvalidTaskCategory(t *testing.T) {
 		t.Fatalf("expected 400, got %d", rr.Code)
 	}
 }
+
+func TestFeedbackStoreAndStats(t *testing.T) {
+	store := seedTestDB(t)
+	server := NewServer(store)
+
+	feedbackPayload := `{
+		"task_category":"debugging",
+		"model_id":"gpt-5.2",
+		"quality_score":88.5,
+		"success":true,
+		"latency_ms":4200,
+		"input_tokens":1200,
+		"output_tokens":400,
+		"total_cost_usd":0.045
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/feedback", bytes.NewBufferString(feedbackPayload))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for feedback insert, got %d", rr.Code)
+	}
+
+	statsReq := httptest.NewRequest(http.MethodGet, "/v1/feedback/stats?task_category=debugging", nil)
+	statsRR := httptest.NewRecorder()
+	server.Handler().ServeHTTP(statsRR, statsReq)
+
+	if statsRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 for feedback stats, got %d", statsRR.Code)
+	}
+
+	var statsResp struct {
+		TaskCategory benchmark.TaskCategory `json:"task_category"`
+		Results      []struct {
+			Model benchmark.Model `json:"model"`
+			Stats struct {
+				SampleCount int     `json:"sample_count"`
+				AvgQuality  float64 `json:"avg_quality"`
+				SuccessRate float64 `json:"success_rate"`
+			} `json:"stats"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(statsRR.Body.Bytes(), &statsResp); err != nil {
+		t.Fatalf("decode stats response: %v", err)
+	}
+	if statsResp.TaskCategory != benchmark.TaskDebugging {
+		t.Fatalf("expected debugging category, got %s", statsResp.TaskCategory)
+	}
+	if len(statsResp.Results) == 0 {
+		t.Fatal("expected non-empty feedback stats results")
+	}
+}
+
+func TestFeedbackRejectsInvalidPayload(t *testing.T) {
+	store := seedTestDB(t)
+	server := NewServer(store)
+
+	feedbackPayload := `{
+		"task_category":"debugging",
+		"model_id":"gpt-5.2",
+		"quality_score":180,
+		"success":true
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/feedback", bytes.NewBufferString(feedbackPayload))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid feedback payload, got %d", rr.Code)
+	}
+}

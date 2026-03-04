@@ -72,6 +72,23 @@ func (s *Store) migrate() error {
 		PRIMARY KEY (model_id, task_category),
 		FOREIGN KEY (model_id) REFERENCES models(id)
 	);
+
+	CREATE TABLE IF NOT EXISTS execution_feedback (
+		id            INTEGER PRIMARY KEY AUTOINCREMENT,
+		task_category TEXT NOT NULL,
+		model_id      TEXT NOT NULL,
+		quality_score REAL NOT NULL,
+		success       INTEGER NOT NULL,
+		latency_ms    INTEGER NOT NULL DEFAULT 0,
+		input_tokens  INTEGER NOT NULL DEFAULT 0,
+		output_tokens INTEGER NOT NULL DEFAULT 0,
+		total_cost_usd REAL NOT NULL DEFAULT 0,
+		created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		FOREIGN KEY (model_id) REFERENCES models(id)
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_feedback_task_model
+		ON execution_feedback(task_category, model_id);
 	`
 	_, err := s.db.Exec(schema)
 	return err
@@ -110,6 +127,32 @@ func (s *Store) UpsertTaskPerformance(tp benchmark.TaskPerformance) error {
 		ON CONFLICT(model_id, task_category) DO UPDATE SET
 			score=excluded.score, confidence=excluded.confidence, cost_score=excluded.cost_score
 	`, tp.ModelID, tp.TaskCategory, tp.Score, tp.Confidence, tp.CostScore)
+	return err
+}
+
+// InsertExecutionFeedback stores one real-world model outcome event.
+func (s *Store) InsertExecutionFeedback(f benchmark.ExecutionFeedback) error {
+	successValue := 0
+	if f.Success {
+		successValue = 1
+	}
+
+	_, err := s.db.Exec(`
+		INSERT INTO execution_feedback (
+			task_category, model_id, quality_score, success,
+			latency_ms, input_tokens, output_tokens, total_cost_usd
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		f.TaskCategory,
+		f.ModelID,
+		f.QualityScore,
+		successValue,
+		f.LatencyMS,
+		f.InputTokens,
+		f.OutputTokens,
+		f.TotalCostUSD,
+	)
 	return err
 }
 
@@ -173,6 +216,48 @@ func (s *Store) GetTaskPerformance(category benchmark.TaskCategory) ([]benchmark
 		perfs = append(perfs, tp)
 	}
 	return perfs, rows.Err()
+}
+
+// GetRuntimeStats returns aggregate runtime feedback stats for a task category.
+func (s *Store) GetRuntimeStats(category benchmark.TaskCategory) ([]benchmark.RuntimeModelStats, error) {
+	rows, err := s.db.Query(`
+		SELECT
+			model_id,
+			task_category,
+			COUNT(*) AS sample_count,
+			AVG(quality_score) AS avg_quality,
+			AVG(CASE WHEN success = 1 THEN 1.0 ELSE 0.0 END) AS success_rate,
+			AVG(latency_ms) AS avg_latency_ms,
+			AVG(total_cost_usd) AS avg_cost_usd,
+			MAX(created_at) AS last_seen_at
+		FROM execution_feedback
+		WHERE task_category = ?
+		GROUP BY model_id, task_category
+		ORDER BY sample_count DESC, avg_quality DESC
+	`, category)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var stats []benchmark.RuntimeModelStats
+	for rows.Next() {
+		var st benchmark.RuntimeModelStats
+		if err := rows.Scan(
+			&st.ModelID,
+			&st.TaskCategory,
+			&st.SampleCount,
+			&st.AvgQuality,
+			&st.SuccessRate,
+			&st.AvgLatencyMS,
+			&st.AvgCostUSD,
+			&st.LastSeenAt,
+		); err != nil {
+			return nil, err
+		}
+		stats = append(stats, st)
+	}
+	return stats, rows.Err()
 }
 
 // GetTopModelForTask returns the best model for a task category.

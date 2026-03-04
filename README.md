@@ -9,6 +9,8 @@ It stores public benchmark data, derives task-specific performance scores, and r
 - Seed model metadata (provider, pricing, context window)
 - Seed coding benchmark scores
 - Compute derived task performance by category
+- Store runtime execution feedback events
+- Blend benchmark priors with runtime feedback in routing
 - Route model recommendations from CLI or HTTP API
 
 ## Tech Stack
@@ -52,6 +54,8 @@ VECTORA_DB=./data/vectora.db ./vectora seed
 ./vectora route algorithmic -priority quality
 ./vectora route algorithmic -priority cost
 ./vectora route -json debugging
+./vectora feedback -task debugging -model qwen-3.5 -quality 90 -success=true -latency-ms 2300 -input-tokens 1200 -output-tokens 300 -cost-usd 0.031
+./vectora stats debugging
 ```
 
 Task categories:
@@ -87,6 +91,8 @@ VECTORA_DB=./data/vectora.db ./vectora serve -addr :8080
 - `GET /v1/compare/{task_category}`
 - `GET /v1/route?task_category=debugging&priority=balanced`
 - `POST /v1/route`
+- `POST /v1/feedback`
+- `GET /v1/feedback/stats?task_category=debugging`
 
 Example route request:
 
@@ -94,6 +100,14 @@ Example route request:
 curl -s -X POST http://127.0.0.1:8080/v1/route \
   -H "Content-Type: application/json" \
   -d '{"task_category":"api_crud","priority":"cost"}'
+```
+
+Example feedback event:
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/v1/feedback \
+  -H "Content-Type: application/json" \
+  -d '{"task_category":"debugging","model_id":"qwen-3.5","quality_score":92,"success":true,"latency_ms":2400,"input_tokens":1400,"output_tokens":350,"total_cost_usd":0.028}'
 ```
 
 ## Tests

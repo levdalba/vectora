@@ -91,17 +91,45 @@ type TaskPerformance struct {
 	CostScore    float64      `json:"cost_score"` // quality per dollar (higher = better)
 }
 
+// ExecutionFeedback captures real-world outcome data from production runs.
+type ExecutionFeedback struct {
+	TaskCategory TaskCategory `json:"task_category"`
+	ModelID      string       `json:"model_id"`
+	QualityScore float64      `json:"quality_score"` // 0-100
+	Success      bool         `json:"success"`
+	LatencyMS    int          `json:"latency_ms"`
+	InputTokens  int          `json:"input_tokens"`
+	OutputTokens int          `json:"output_tokens"`
+	TotalCostUSD float64      `json:"total_cost_usd"`
+}
+
+// RuntimeModelStats aggregates execution feedback for one model and task category.
+type RuntimeModelStats struct {
+	ModelID      string       `json:"model_id"`
+	TaskCategory TaskCategory `json:"task_category"`
+	SampleCount  int          `json:"sample_count"`
+	AvgQuality   float64      `json:"avg_quality"`
+	SuccessRate  float64      `json:"success_rate"` // 0-1
+	AvgLatencyMS float64      `json:"avg_latency_ms"`
+	AvgCostUSD   float64      `json:"avg_cost_usd"`
+	LastSeenAt   string       `json:"last_seen_at"`
+}
+
 // RoutingDecision is the output of the routing engine.
 type RoutingDecision struct {
-	RecommendedModel string         `json:"recommended_model"`
-	Alternatives     []ModelRanking `json:"alternatives"`
-	TaskCategory     TaskCategory   `json:"task_category"`
-	Reasoning        string         `json:"reasoning"`
+	RecommendedModel      string         `json:"recommended_model"`
+	RecommendedScore      float64        `json:"recommended_score"`
+	RecommendedCostScore  float64        `json:"recommended_cost_score"`
+	RecommendedConfidence float64        `json:"recommended_confidence"`
+	Alternatives          []ModelRanking `json:"alternatives"`
+	TaskCategory          TaskCategory   `json:"task_category"`
+	Reasoning             string         `json:"reasoning"`
 }
 
 // ModelRanking ranks a model for a specific routing decision.
 type ModelRanking struct {
-	ModelID   string  `json:"model_id"`
-	Score     float64 `json:"score"`
-	CostScore float64 `json:"cost_score"`
+	ModelID    string  `json:"model_id"`
+	Score      float64 `json:"score"`
+	CostScore  float64 `json:"cost_score"`
+	Confidence float64 `json:"confidence"`
 }

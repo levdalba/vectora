@@ -38,6 +38,10 @@ func main() {
 		cmdRoute(dbPath, os.Args[2:])
 	case "compare":
 		cmdCompare(dbPath, os.Args[2:])
+	case "feedback":
+		cmdFeedback(dbPath, os.Args[2:])
+	case "stats":
+		cmdStats(dbPath, os.Args[2:])
 	case "serve":
 		cmdServe(dbPath, os.Args[2:])
 	default:
@@ -56,6 +60,8 @@ Usage:
   vectora scores <model-id>             Show benchmark scores for a model
   vectora route [flags] <task-type>     Route to best model for task type
   vectora compare <task-type>           Compare all models for task type
+  vectora feedback [flags]              Store runtime feedback event
+  vectora stats <task-type>             Show runtime feedback stats for a task
   vectora serve [flags]                 Start HTTP API server
 
 Task types:
@@ -65,6 +71,16 @@ Task types:
 Route flags:
   -priority   quality|cost|balanced (default: quality)
   -json       Output as JSON
+
+Feedback flags:
+  -task         Task category (required)
+  -model        Model ID (required)
+  -quality      Quality score 0-100 (required)
+  -success      Success outcome true/false (default: false)
+  -latency-ms   Latency in milliseconds
+  -input-tokens Input token count
+  -output-tokens Output token count
+  -cost-usd     Total request cost in USD
 
 Serve flags:
   -addr       HTTP listen address (default: :8080)`)
@@ -212,6 +228,58 @@ func cmdRoute(dbPath string, args []string) {
 	}
 }
 
+func cmdFeedback(dbPath string, args []string) {
+	fs := flag.NewFlagSet("feedback", flag.ExitOnError)
+	task := fs.String("task", "", "Task category")
+	modelID := fs.String("model", "", "Model ID")
+	quality := fs.Float64("quality", -1, "Quality score 0-100")
+	success := fs.Bool("success", false, "Success outcome")
+	latencyMS := fs.Int("latency-ms", 0, "Latency in milliseconds")
+	inputTokens := fs.Int("input-tokens", 0, "Input token count")
+	outputTokens := fs.Int("output-tokens", 0, "Output token count")
+	costUSD := fs.Float64("cost-usd", 0, "Total request cost in USD")
+	fs.Parse(args)
+
+	taskCategory, err := validateTaskCategory(*task)
+	if err != nil {
+		fatal("feedback: %v", err)
+	}
+	if *modelID == "" {
+		fatal("feedback: model is required")
+	}
+	if *quality < 0 || *quality > 100 {
+		fatal("feedback: quality must be between 0 and 100")
+	}
+	if *latencyMS < 0 || *inputTokens < 0 || *outputTokens < 0 || *costUSD < 0 {
+		fatal("feedback: numeric values must be >= 0")
+	}
+
+	store, err := db.Open(dbPath)
+	if err != nil {
+		fatal("open db: %v", err)
+	}
+	defer store.Close()
+
+	if _, err := store.GetModelByID(*modelID); err != nil {
+		fatal("feedback: unknown model_id %q", *modelID)
+	}
+
+	if err := store.InsertExecutionFeedback(benchmark.ExecutionFeedback{
+		TaskCategory: taskCategory,
+		ModelID:      *modelID,
+		QualityScore: *quality,
+		Success:      *success,
+		LatencyMS:    *latencyMS,
+		InputTokens:  *inputTokens,
+		OutputTokens: *outputTokens,
+		TotalCostUSD: *costUSD,
+	}); err != nil {
+		fatal("feedback: %v", err)
+	}
+
+	fmt.Println("Stored feedback event")
+}
+
 func cmdServe(dbPath string, args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", ":8080", "HTTP listen address")
@@ -231,7 +299,7 @@ func cmdServe(dbPath string, args []string) {
 
 	server := api.NewServer(store)
 	fmt.Printf("Vectora API listening on %s\n", *addr)
-	fmt.Printf("Endpoints: /healthz, /v1/models, /v1/models/{id}/scores, /v1/compare/{task}, /v1/route\n")
+	fmt.Printf("Endpoints: /healthz, /v1/models, /v1/models/{id}/scores, /v1/compare/{task}, /v1/route, /v1/feedback, /v1/feedback/stats\n")
 
 	if err := http.ListenAndServe(*addr, server.Handler()); err != nil {
 		fatal("listen: %v", err)
@@ -301,6 +369,65 @@ func cmdCompare(dbPath string, args []string) {
 			i+1, name, provider, p.Score, p.Confidence*100, p.CostScore, cost)
 	}
 	w.Flush()
+}
+
+func cmdStats(dbPath string, args []string) {
+	if len(args) < 1 {
+		fatal("usage: vectora stats <task-type>")
+	}
+	taskCategory, err := validateTaskCategory(args[0])
+	if err != nil {
+		fatal("stats: %v", err)
+	}
+
+	store, err := db.Open(dbPath)
+	if err != nil {
+		fatal("open db: %v", err)
+	}
+	defer store.Close()
+
+	stats, err := store.GetRuntimeStats(taskCategory)
+	if err != nil {
+		fatal("stats: %v", err)
+	}
+	if len(stats) == 0 {
+		fmt.Printf("No runtime stats for task %s\n", taskCategory)
+		return
+	}
+
+	fmt.Printf("Runtime stats for: %s\n", taskCategory)
+	fmt.Println(strings.Repeat("─", 96))
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "MODEL\tSAMPLES\tAVG QUALITY\tSUCCESS\tAVG LATENCY\tAVG COST\tLAST SEEN")
+	for _, st := range stats {
+		model, _ := store.GetModelByID(st.ModelID)
+		name := st.ModelID
+		if model != nil {
+			name = model.Name
+		}
+		fmt.Fprintf(
+			w,
+			"%s\t%d\t%.1f\t%.1f%%\t%.0fms\t$%.5f\t%s\n",
+			name,
+			st.SampleCount,
+			st.AvgQuality,
+			st.SuccessRate*100,
+			st.AvgLatencyMS,
+			st.AvgCostUSD,
+			st.LastSeenAt,
+		)
+	}
+	w.Flush()
+}
+
+func validateTaskCategory(raw string) (benchmark.TaskCategory, error) {
+	candidate := benchmark.TaskCategory(raw)
+	for _, tc := range benchmark.AllTaskCategories() {
+		if tc == candidate {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("invalid task type %q", raw)
 }
 
 func fatal(format string, args ...any) {
