@@ -127,6 +127,6 @@ go test ./...
 
 ## Notes
 
-- Current seed data is static and sourced from public benchmark/pricing snapshots.
-- `ingest` accepts the schema shown in [`data/snapshot.example.json`](/Users/levan/Documents/GitHub/vectora/data/snapshot.example.json).
+- Seed data is a static snapshot of public benchmarks and prices from March 2026, so it is out of date. Use `ingest` to load newer numbers.
+- `ingest` accepts the schema shown in [`data/snapshot.example.json`](data/snapshot.example.json).
 - Routing quality improves as benchmark coverage and real execution feedback increase.
